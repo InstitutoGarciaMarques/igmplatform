@@ -1,0 +1,540 @@
+// ============================================================================
+// Instituto Garcia Marques™ — Prisma Schema (PostgreSQL)
+// ============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// AUTENTICAÇÃO™ / RBAC
+// ============================================================================
+
+model User {
+  id                String    @id @default(uuid())
+  email             String    @unique
+  passwordHash      String    @map("password_hash")
+  emailVerifiedAt   DateTime? @map("email_verified_at")
+  mfaEnabled        Boolean   @default(false) @map("mfa_enabled")
+  mfaSecret         String?   @map("mfa_secret")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+  deletedAt         DateTime? @map("deleted_at")
+
+  profile           Profile?
+  roles             UserRole[]
+  companies         CompanyUser[]
+  enrollments       Enrollment[]
+  assessmentSubmissions AssessmentSubmission[]
+  strategicMaps     StrategicMap[]
+  certificates      Certificate[]
+  goals             Goal[]
+  journalEntries    JournalEntry[]
+  protocolCompletions ProtocolCompletion[]
+  payments          Payment[]
+  notifications     Notification[]
+  auditLogs         AuditLog[] @relation("AuditActor")
+  refreshTokens     RefreshToken[]
+  authoredCourses   Course[]  @relation("CourseInstructor")
+
+  @@index([deletedAt])
+  @@map("users")
+}
+
+model Profile {
+  id         String   @id @default(uuid())
+  userId     String   @unique @map("user_id")
+  fullName   String   @map("full_name")
+  phone      String?
+  avatarUrl  String?  @map("avatar_url")
+  locale     String   @default("pt-BR")
+  timezone   String   @default("America/Sao_Paulo")
+
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("profiles")
+}
+
+model RefreshToken {
+  id         String   @id @default(uuid())
+  userId     String   @map("user_id")
+  tokenHash  String   @map("token_hash")
+  device     String?
+  expiresAt  DateTime @map("expires_at")
+  revokedAt  DateTime? @map("revoked_at")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("refresh_tokens")
+}
+
+enum RoleName {
+  VISITANTE
+  ALUNO
+  MENTOR
+  FACILITADOR
+  INSTRUTOR
+  TUTOR
+  COORDENADOR
+  GESTOR_CORPORATIVO
+  PARCEIRO_EDUCACIONAL
+  ADMINISTRADOR
+  SUPER_ADMINISTRADOR
+}
+
+model Role {
+  id          String   @id @default(uuid())
+  name        RoleName @unique
+  description String?
+
+  userRoles   UserRole[]
+  permissions RolePermission[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id       String @id @default(uuid())
+  action   String // ex: "course.create", "certificate.revoke"
+  resource String // ex: "course", "certificate"
+
+  roles    RolePermission[]
+
+  @@unique([action, resource])
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String @map("role_id")
+  permissionId String @map("permission_id")
+
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model UserRole {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  roleId    String   @map("role_id")
+  contextId String?  @map("context_id") // ex: courseId, quando a permissão é escopada
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role      Role     @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, roleId, contextId])
+  @@map("user_roles")
+}
+
+// ============================================================================
+// EMPRESAS™
+// ============================================================================
+
+enum CompanyRole {
+  GESTOR
+  COLABORADOR
+}
+
+enum CompanyUserStatus {
+  ACTIVE
+  INVITED
+  REMOVED
+}
+
+model Company {
+  id        String   @id @default(uuid())
+  name      String
+  cnpj      String?  @unique
+  segment   String?
+  planType  String?  @map("plan_type")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  users       CompanyUser[]
+  enrollments Enrollment[]
+
+  @@map("companies")
+}
+
+model CompanyUser {
+  id           String            @id @default(uuid())
+  companyId    String            @map("company_id")
+  userId       String            @map("user_id")
+  roleInCompany CompanyRole      @default(COLABORADOR) @map("role_in_company")
+  status       CompanyUserStatus @default(ACTIVE)
+
+  company      Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  user         User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, userId])
+  @@map("companies_users")
+}
+
+// ============================================================================
+// ACADEMIA™ (Cursos / Trilhas)
+// ============================================================================
+
+model Course {
+  id           String   @id @default(uuid())
+  slug         String   @unique
+  title        String
+  description  String?
+  level        String?  // iniciante | intermediario | avancado
+  priceCents   Int      @default(0) @map("price_cents")
+  isPublished  Boolean  @default(false) @map("is_published")
+  instructorId String?  @map("instructor_id")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  instructor   User?        @relation("CourseInstructor", fields: [instructorId], references: [id])
+  modules      Module[]
+  enrollments  Enrollment[]
+  trailCourses TrailCourse[]
+
+  @@map("courses")
+}
+
+model Module {
+  id         String  @id @default(uuid())
+  courseId   String  @map("course_id")
+  title      String
+  orderIndex Int     @map("order_index")
+
+  course     Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  lessons    Lesson[]
+
+  @@map("modules")
+}
+
+model Lesson {
+  id                        String  @id @default(uuid())
+  moduleId                  String  @map("module_id")
+  title                     String
+  orderIndex                Int     @map("order_index")
+  durationMinutes           Int?    @map("duration_minutes")
+  videoUrl                  String? @map("video_url")
+  transcriptText            String? @map("transcript_text")
+  requiresPreviousCompletion Boolean @default(true) @map("requires_previous_completion")
+
+  module     Module   @relation(fields: [moduleId], references: [id], onDelete: Cascade)
+  progress   LessonProgress[]
+
+  @@map("lessons")
+}
+
+model Trail {
+  id          String @id @default(uuid())
+  slug        String @unique
+  title       String
+  description String?
+
+  courses     TrailCourse[]
+
+  @@map("trails")
+}
+
+model TrailCourse {
+  trailId    String @map("trail_id")
+  courseId   String @map("course_id")
+  orderIndex Int    @map("order_index")
+
+  trail      Trail  @relation(fields: [trailId], references: [id], onDelete: Cascade)
+  course     Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@id([trailId, courseId])
+  @@map("trail_courses")
+}
+
+enum EnrollmentStatus {
+  PENDING_PAYMENT
+  ACTIVE
+  COMPLETED
+  CANCELLED
+}
+
+model Enrollment {
+  id                 String           @id @default(uuid())
+  userId             String           @map("user_id")
+  courseId           String           @map("course_id")
+  companyId          String?          @map("company_id")
+  status             EnrollmentStatus @default(PENDING_PAYMENT)
+  progressPercentage Decimal          @default(0) @map("progress_percentage") @db.Decimal(5, 2)
+  enrolledAt         DateTime         @default(now()) @map("enrolled_at")
+  completedAt        DateTime?        @map("completed_at")
+
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  course     Course   @relation(fields: [courseId], references: [id])
+  company    Company? @relation(fields: [companyId], references: [id])
+  certificate Certificate?
+  lessonProgress LessonProgress[]
+  payments   Payment[]
+
+  @@unique([userId, courseId])
+  @@map("enrollments")
+}
+
+model LessonProgress {
+  id               String    @id @default(uuid())
+  enrollmentId     String    @map("enrollment_id")
+  lessonId         String    @map("lesson_id")
+  watchedPercentage Decimal  @default(0) @map("watched_percentage") @db.Decimal(5, 2)
+  completedAt      DateTime? @map("completed_at")
+
+  enrollment Enrollment @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
+  lesson     Lesson     @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+
+  @@unique([enrollmentId, lessonId])
+  @@map("lesson_progress")
+}
+
+model Certificate {
+  id              String   @id @default(uuid())
+  enrollmentId    String   @unique @map("enrollment_id")
+  userId          String   @map("user_id")
+  validationCode  String   @unique @map("validation_code")
+  status          String   @default("issued") // issued | revoked | expired
+  issuedAt        DateTime @default(now()) @map("issued_at")
+  pdfUrl          String?  @map("pdf_url")
+
+  enrollment Enrollment @relation(fields: [enrollmentId], references: [id])
+  user       User       @relation(fields: [userId], references: [id])
+
+  @@map("certificates")
+}
+
+// ============================================================================
+// ASSESSMENTS™ (SOH Assessment™ / Assessment Organizacional™)
+// ============================================================================
+
+enum AssessmentType {
+  SOH_INDIVIDUAL
+  SOH_ORGANIZACIONAL
+}
+
+model AssessmentDomain {
+  id    String @id @default(uuid())
+  key   String @unique // ex: clareza_mental
+  label String
+
+  questions AssessmentQuestion[]
+  results   AssessmentDomainResult[]
+
+  @@map("assessment_domains")
+}
+
+model AssessmentQuestion {
+  id         String @id @default(uuid())
+  domainId   String @map("domain_id")
+  text       String
+  orderIndex Int    @map("order_index")
+
+  domain     AssessmentDomain @relation(fields: [domainId], references: [id])
+  responses  AssessmentResponse[]
+
+  @@map("assessment_questions")
+}
+
+model AssessmentSubmission {
+  id           String         @id @default(uuid())
+  userId       String?        @map("user_id")
+  anonymousEmail String?      @map("anonymous_email")
+  type         AssessmentType @default(SOH_INDIVIDUAL)
+  companyId    String?        @map("company_id")
+  createdAt    DateTime       @default(now()) @map("created_at")
+
+  user         User?    @relation(fields: [userId], references: [id])
+  responses    AssessmentResponse[]
+  result       AssessmentResult?
+
+  @@map("assessment_submissions")
+}
+
+model AssessmentResponse {
+  id           String @id @default(uuid())
+  submissionId String @map("submission_id")
+  questionId   String @map("question_id")
+  scoreValue   Int    @map("score_value") // 0-4 (escala de 5 pontos)
+
+  submission AssessmentSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  question   AssessmentQuestion   @relation(fields: [questionId], references: [id])
+
+  @@unique([submissionId, questionId])
+  @@map("assessment_responses")
+}
+
+model AssessmentResult {
+  id           String   @id @default(uuid())
+  submissionId String   @unique @map("submission_id")
+  overallScore Decimal  @map("overall_score") @db.Decimal(5, 2)
+  recommendation String? // slug do Programa™/Protocolo™ recomendado
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  submission AssessmentSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  domainResults AssessmentDomainResult[]
+  strategicMap  StrategicMap?
+
+  @@map("assessment_results")
+}
+
+model AssessmentDomainResult {
+  id       String  @id @default(uuid())
+  resultId String  @map("result_id")
+  domainId String  @map("domain_id")
+  score    Decimal @db.Decimal(5, 2)
+
+  result AssessmentResult @relation(fields: [resultId], references: [id], onDelete: Cascade)
+  domain AssessmentDomain @relation(fields: [domainId], references: [id])
+
+  @@unique([resultId, domainId])
+  @@map("assessment_domain_results")
+}
+
+// ============================================================================
+// MAPA ESTRATÉGICO™ / METAS™ / DIÁRIO™ / PROTOCOLOS™
+// ============================================================================
+
+model StrategicMap {
+  id              String   @id @default(uuid())
+  userId          String   @map("user_id")
+  assessmentResultId String @unique @map("assessment_result_id")
+  versionNumber   Int      @default(1) @map("version_number")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  user   User             @relation(fields: [userId], references: [id])
+  result AssessmentResult @relation(fields: [assessmentResultId], references: [id])
+  goals  StrategicMapGoal[]
+
+  @@map("strategic_maps")
+}
+
+model StrategicMapGoal {
+  id             String @id @default(uuid())
+  strategicMapId String @map("strategic_map_id")
+  title          String
+  priority       String @default("media") // alta | media | baixa
+
+  strategicMap StrategicMap @relation(fields: [strategicMapId], references: [id], onDelete: Cascade)
+
+  @@map("strategic_map_goals")
+}
+
+model Goal {
+  id                 String    @id @default(uuid())
+  userId             String    @map("user_id")
+  title              String
+  targetDate         DateTime? @map("target_date")
+  progressPercentage Int       @default(0) @map("progress_percentage")
+  status             String    @default("active") // active | done | archived
+  createdAt          DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("goals")
+}
+
+model JournalEntry {
+  id         String   @id @default(uuid())
+  userId     String   @map("user_id")
+  content    String   @db.Text
+  category   String?  // reflexao | insight | gratidao | planejamento
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("journal_entries")
+}
+
+model Protocol {
+  id          String @id @default(uuid())
+  slug        String @unique
+  title       String
+  description String?
+  isFree      Boolean @default(true) @map("is_free")
+
+  completions ProtocolCompletion[]
+
+  @@map("protocols")
+}
+
+model ProtocolCompletion {
+  id             String   @id @default(uuid())
+  userId         String   @map("user_id")
+  protocolId     String   @map("protocol_id")
+  reflectionText String?  @map("reflection_text") @db.Text
+  completedAt    DateTime @default(now()) @map("completed_at")
+
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  protocol Protocol @relation(fields: [protocolId], references: [id])
+
+  @@map("protocol_completions")
+}
+
+// ============================================================================
+// FINANCEIRO™
+// ============================================================================
+
+enum PaymentStatus {
+  PENDING
+  APPROVED
+  REFUSED
+  REFUNDED
+}
+
+model Payment {
+  id             String        @id @default(uuid())
+  userId         String        @map("user_id")
+  enrollmentId   String?       @map("enrollment_id")
+  amountCents    Int           @map("amount_cents")
+  currency       String        @default("BRL")
+  status         PaymentStatus @default(PENDING)
+  stripePaymentId String?      @map("stripe_payment_id")
+  createdAt      DateTime      @default(now()) @map("created_at")
+
+  user       User        @relation(fields: [userId], references: [id])
+  enrollment Enrollment? @relation(fields: [enrollmentId], references: [id])
+
+  @@map("payments")
+}
+
+// ============================================================================
+// NOTIFICAÇÕES™ / AUDITORIA™
+// ============================================================================
+
+model Notification {
+  id        String    @id @default(uuid())
+  userId    String    @map("user_id")
+  type      String
+  title     String
+  body      String?
+  readAt    DateTime? @map("read_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt])
+  @@map("notifications")
+}
+
+model AuditLog {
+  id             String   @id @default(uuid())
+  actorUserId    String?  @map("actor_user_id")
+  action         String   // ex: "certificate.revoke"
+  targetEntityType String @map("target_entity_type")
+  targetEntityId String   @map("target_entity_id")
+  metadata       Json?
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  actor User? @relation("AuditActor", fields: [actorUserId], references: [id])
+
+  @@index([targetEntityType, targetEntityId])
+  @@map("audit_logs")
+}

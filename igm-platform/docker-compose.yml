@@ -1,0 +1,108 @@
+version: '3.9'
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: igm-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: igm
+      POSTGRES_PASSWORD: igm_password
+      POSTGRES_DB: igm_db
+    ports:
+      - '5432:5432'
+    volumes:
+      - igm_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U igm -d igm_db']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: igm-redis
+    restart: unless-stopped
+    ports:
+      - '6379:6379'
+    volumes:
+      - igm_redis_data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    container_name: igm-rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: igm
+      RABBITMQ_DEFAULT_PASS: igm_password
+    ports:
+      - '5672:5672'
+      - '15672:15672' # painel de gestão
+    volumes:
+      - igm_rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ['CMD', 'rabbitmq-diagnostics', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    container_name: igm-api
+    restart: unless-stopped
+    env_file: apps/api/.env
+    environment:
+      DATABASE_URL: postgresql://igm:igm_password@postgres:5432/igm_db?schema=public
+      REDIS_URL: redis://redis:6379
+      RABBITMQ_URL: amqp://igm:igm_password@rabbitmq:5672
+    ports:
+      - '4000:4000'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    command: sh -c "npx prisma migrate deploy && node dist/main"
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    container_name: igm-web
+    restart: unless-stopped
+    env_file: apps/web/.env
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:4000/api/v1
+    ports:
+      - '3000:3000'
+    depends_on:
+      - api
+
+  cms:
+    build:
+      context: .
+      dockerfile: apps/cms/Dockerfile
+    container_name: igm-cms
+    restart: unless-stopped
+    environment:
+      DATABASE_URI: postgresql://igm:igm_password@postgres:5432/igm_cms_db?schema=public
+      PAYLOAD_SECRET: troque-esta-chave-em-producao-payload
+    ports:
+      - '3001:3001'
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  igm_postgres_data:
+  igm_redis_data:
+  igm_rabbitmq_data:
